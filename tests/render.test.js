@@ -479,3 +479,22 @@ test('a USCS column not beside the description keeps its symbols inside their la
     assert.ok(p.size < 10 && p.size >= 6);
     assert.ok(p.y > 50 && p.y < 62);
 });
+
+// A description that runs past its layer, followed by an undescribed gap: its closing
+// line and the next layer's top line are both drawn, and must not merge into one.
+test('a pushed-down block and the layer after a gap keep separate boundary lines', () => {
+    // dense-text: the ash seam (0.9 to 1.0 m) is described over two text rows,
+    // and the next layer starts at 1.2 m.
+    const svg = renderBoringLog(load('dense-text.json'));
+    // y of each layer boundary across the description: the text-level run of a
+    // bent leader (its second point), or a straight rule across the description
+    // (wide, but not the frame's full-width lines). Each is a separate boundary.
+    const ys = [
+        ...[...svg.matchAll(/<polyline points="[\d.]+,[\d.]+ [\d.]+,([\d.]+)[^"]*" fill="none" stroke="#000" stroke-width="0.75"/g)].map(m => Number(m[1])),
+        ...[...svg.matchAll(/<line x1="([\d.]+)" y1="([\d.]+)" x2="([\d.]+)" y2="\2" stroke="#000" stroke-width="0.75"/g)]
+            .filter(m => Number(m[3]) - Number(m[1]) > 200).map(m => Number(m[2])),
+    ].sort((a, b) => a - b);
+    for (let i = 1; i < ys.length; i++) {
+        assert.ok(ys[i] - ys[i - 1] >= 5, `boundaries at ${ys[i - 1]} and ${ys[i]} run together`);
+    }
+});

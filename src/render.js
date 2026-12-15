@@ -53,6 +53,9 @@ const UNIT_LABEL = { 'kN/m3': 'kN/m³', pcf: 'pcf' };
 const MARGIN = 10;
 const TEXT_PAD_X = 4;
 const TEXT_PAD_Y = 2;
+// Least space between a description block's closing line and the next block's top
+// line when an undescribed gap separates their layers, px.
+const GAP_MIN = 6;
 const BEND = 8;           // horizontal run of a description leader line
 const DESC_PAD_X = BEND + 3; // keeps description text clear of the leader bends
 // fit_text stretches the depth scale so sample rows line up with their samplers,
@@ -338,13 +341,20 @@ function layoutDescriptions(layers, notes, col, scale, dTop, fs) {
     const notesByLayer = layers.map(() => []);
     for (const n of notes) notesByLayer[noteLayerIndex(layers, n.depth)].push(n);
     let cursor = -Infinity;
+    let prevLayerBottom = -Infinity;
     return layers.map((layer, k) => {
         const lines = wrapText(layer.description ?? '', maxW, fs);
         // A USCS label with ours below it ("SP" over "(ML)") takes two lines.
         const textH = Math.max(lines.length, layer.uscs_check ? 2 : 1) * lh + 2 * TEXT_PAD_Y;
         const layerTop = (layer.top - dTop) * scale;
         const layerBottom = (layer.bottom - dTop) * scale;
-        const top = Math.max(layerTop, cursor);
+        // After an undescribed gap, the previous block's closing line and this
+        // block's top are drawn separately. When the previous text ran past its
+        // layer, keep them GAP_MIN apart so they don't read as one boundary.
+        const afterGap = k > 0 && layerTop - prevLayerBottom > 0.01;
+        const overran = cursor > prevLayerBottom + 0.5;
+        const top = Math.max(layerTop, afterGap && overran ? cursor + GAP_MIN : cursor);
+        prevLayerBottom = layerBottom;
         let end = top + textH;
         const noteBlocks = notesByLayer[k].map(note => {
             const noteLines = wrapText(note.description, maxW, fs);
