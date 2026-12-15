@@ -473,6 +473,32 @@ function line(x1, y1, x2, y2, width = 0.75) {
     return `<line x1="${r(x1)}" y1="${r(y1)}" x2="${r(x2)}" y2="${r(y2)}" stroke="#000" stroke-width="${width}"/>`;
 }
 
+// Where a layer's USCS label lines go in the USCS column, as { text, y (baseline,
+// px from the top of the depth scale), size }. At the top of the layer when they
+// fit; in a layer too thin for them, centred on it in a smaller font (down to
+// USCS_MIN_FS), keeping only the first line ("SP" without "(ML)") if both don't fit.
+const USCS_MIN_FS = 6;
+export function uscsPlacement(labels, layerTop, layerBottom, fs) {
+    const avail = layerBottom - layerTop;
+    const heightAt = (n, size) => n * size * 1.2 + 2 * TEXT_PAD_Y;
+    let lines = labels;
+    let size = fs;
+    if (heightAt(lines.length, fs) > avail) {
+        size = Math.max(USCS_MIN_FS, Math.min(fs, (avail - 2 * TEXT_PAD_Y) / (1.2 * lines.length)));
+        if (lines.length > 1 && heightAt(lines.length, size) > avail) {
+            lines = lines.slice(0, 1);
+            size = Math.max(USCS_MIN_FS, Math.min(fs, (avail - 2 * TEXT_PAD_Y) / 1.2));
+        }
+    }
+    const lh = size * 1.2;
+    const blockH = lines.length * lh;
+    // Top-aligned as before when it fits; otherwise centred on the layer.
+    const top = heightAt(lines.length, size) <= avail && size === fs
+        ? layerTop + TEXT_PAD_Y
+        : (layerTop + layerBottom) / 2 - blockH / 2;
+    return lines.map((t, i) => ({ text: t, y: top + i * lh + size * 0.85, size }));
+}
+
 // Draws a value in a narrow column, shrinking the font if it would not fit.
 function fittedText(cx, y, str, maxWidth, fs) {
     let size = fs;
@@ -760,14 +786,34 @@ export function renderBoringLog(input, options = {}) {
     let remarkBlocks;
     // The layout always ends at the final scale: the graphic log and its layer
     // boundaries are drawn from the same scale even when stretching stops early.
-    for (let i = 0; ; i++) {
-        blocks = layoutDescriptions(layers, depthNotes, descCol, scale, dTop, fs);
-        rows = layoutSampleRows(wrappedRows, scale, dTop, fs);
-        specRows = layoutSampleRows(wrappedSpecRows, scale, dTop, fs);
-        remarkBlocks = remarksCol ? layoutRemarks(rows, specRows, remarksCol, fs) : [];
-        const needed = Math.max(0, ...blocks.map(b => b.bottom), ...rows.map(rw => rw.bottom), ...specRows.map(rw => rw.bottom), ...remarkBlocks.map(b => b.bottom));
-        if (!opt.fit_text || needed <= range * scale + 0.5 || i >= 40) break;
-        scale *= needed / (range * scale) + 0.002;
+    const startScale = scale;
+    const layOut = () => {
+        scale = startScale;
+        for (let i = 0; ; i++) {
+            blocks = layoutDescriptions(layers, depthNotes, descCol, scale, dTop, fs);
+            rows = layoutSampleRows(wrappedRows, scale, dTop, fs);
+            specRows = layoutSampleRows(wrappedSpecRows, scale, dTop, fs);
+            remarkBlocks = remarksCol ? layoutRemarks(rows, specRows, remarksCol, fs) : [];
+            const needed = Math.max(0, ...blocks.map(b => b.bottom), ...rows.map(rw => rw.bottom), ...specRows.map(rw => rw.bottom), ...remarkBlocks.map(b => b.bottom));
+            if (!opt.fit_text || needed <= range * scale + 0.5 || i >= 40) break;
+            scale *= needed / (range * scale) + 0.002;
+        }
+    };
+    layOut();
+    // A USCS column right before the description is drawn with it: its labels are
+    // level with the description text and the layer boundaries bend through it.
+    // When any boundary bends, the bend takes BEND px from the description into
+    // the USCS column, so the labels keep their full width beside it.
+    const uscsIndex = cols.findIndex(c => c.kind === 'uscs');
+    const uscsCol = uscsIndex >= 0 ? cols[uscsIndex] : null;
+    const uscsFollowsText = !!uscsCol && cols[uscsIndex + 1] === descCol;
+    const anyBent = () => blocks.some(b => Math.abs(b.top - b.layerTop) >= 0.5 || Math.abs(b.bottom - b.layerBottom) >= 0.5);
+    const uscsWidened = uscsFollowsText && anyBent();
+    if (uscsWidened) {
+        uscsCol.w += BEND;
+        descCol.x += BEND;
+        descCol.w -= BEND;
+        layOut();
     }
     const contentBottom = Math.max(range * scale, ...blocks.map(b => b.bottom), ...rows.map(rw => rw.bottom), ...specRows.map(rw => rw.bottom), ...remarkBlocks.map(b => b.bottom));
 
@@ -900,14 +946,28 @@ export function renderBoringLog(input, options = {}) {
                 if (parts.length === 2) out.push(line(c.x + c.w / 2, top, c.x + c.w / 2, top + h, 0.75));
             }
         } else if (c.kind === 'uscs') {
-            for (const b of blocks) {
+            blocks.forEach(b => {
                 const given = shownUscs(b.layer) ?? (b.layer.uscs_check || b.layer.uscs_invalid ? b.layer.uscs : null);
                 const label = given ?? (b.layer.uscs_inferred ? `(${b.layer.uscs_inferred})` : null);
-                const ty = y0 + b.top + TEXT_PAD_Y + fs * 0.85;
-                if (label) out.push(fittedText(c.x + c.w / 2, ty, label, c.w - 4, fs));
+                if (!label) return;
                 // Ours, when it differs, on the next line: "SP" over "(ML)".
-                if (given && b.layer.uscs_check) out.push(fittedText(c.x + c.w / 2, ty + lh, `(${b.layer.uscs_check})`, c.w - 4, fs));
-            }
+                const labels = given && b.layer.uscs_check ? [label, `(${b.layer.uscs_check})`] : [label];
+                if (uscsFollowsText) {
+                    // Level with the description; the bent boundaries start at this
+                    // column's left edge, so the label is kept clear of the bends.
+                    const ty = y0 + b.top + TEXT_PAD_Y + fs * 0.85;
+                    const inset = uscsWidened ? BEND : 0;
+                    labels.forEach((t, i) => out.push(fittedText(c.x + (c.w + inset) / 2, ty + i * lh, t, c.w - inset - 4, fs)));
+                } else {
+                    // Not beside the description: its boundaries are straight at the
+                    // layer depths, so each symbol goes inside its own layer.
+                    for (const p of uscsPlacement(labels, b.layerTop, b.layerBottom, fs)) {
+                        const w = measureText(p.text, p.size);
+                        const size = w > c.w - 4 ? Math.max(USCS_MIN_FS, (p.size * (c.w - 4)) / w) : p.size;
+                        out.push(text(c.x + c.w / 2, y0 + p.y, p.text, { anchor: 'middle', size: size === fs ? undefined : size }));
+                    }
+                }
+            });
         } else if (c.kind === 'description') {
             for (const b of blocks) {
                 b.lines.forEach((ln, i) => out.push(text(c.x + DESC_PAD_X, y0 + b.top + TEXT_PAD_Y + fs * 0.85 + i * lh, ln)));
@@ -974,9 +1034,11 @@ export function renderBoringLog(input, options = {}) {
         }
     }
 
-    // Layer boundaries: straight across the columns left of the description,
-    // then a leader bending to where the description text actually starts.
-    const boundaryCols = cols.filter(c => c.kind === 'graphic' || c.kind === 'uscs');
+    // Layer boundaries: straight across the graphic log (and a USCS column not
+    // beside the description), then a leader bending to where the description text
+    // actually starts. A USCS column right before the description is part of the
+    // leader, since its labels are level with the description text.
+    const boundaryCols = cols.filter(c => c.kind === 'graphic' || (c.kind === 'uscs' && !uscsFollowsText));
     const boundaries = [];
     blocks.forEach((b, i) => {
         const prev = blocks[i - 1];
@@ -993,10 +1055,12 @@ export function renderBoringLog(input, options = {}) {
         const yl = y0 + yLayer;
         const yt = y0 + yText;
         for (const c of boundaryCols) out.push(line(c.x, yl, c.x + c.w, yl));
+        const leadCol = uscsFollowsText ? uscsCol : descCol;
         if (Math.abs(yt - yl) < 0.5) {
+            if (uscsFollowsText) out.push(line(uscsCol.x, yl, uscsCol.x + uscsCol.w, yl));
             out.push(line(descCol.x, yl, descCol.x + descCol.w, yl));
         } else {
-            const xa = descCol.x;
+            const xa = leadCol.x;
             const xb = descCol.x + descCol.w;
             out.push(`<polyline points="${r(xa)},${r(yl)} ${r(xa + BEND)},${r(yt)} ${r(xb - BEND)},${r(yt)} ${r(xb)},${r(yl)}" fill="none" stroke="#000" stroke-width="0.75"/>`);
         }

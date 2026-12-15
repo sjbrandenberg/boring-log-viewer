@@ -449,3 +449,33 @@ test('the graphic log and its layer boundaries line up, even when the depth scal
     const lines = new Set([...svg.matchAll(new RegExp(`<line x1="${x}" y1="([\\d.]+)"`, 'g'))].map(m => Number(m[1])));
     for (const y of tops.slice(1)) assert.ok([...lines].some(l => Math.abs(l - y) < 0.05), `boundary at ${y}`);
 });
+
+// Thin layers push their descriptions below their depth (a leader bends down to the
+// text). The USCS column is part of that leader, so each symbol stays level with its
+// own description instead of sitting, under straight boundaries, beside other layers.
+test('USCS symbols of thin layers stay level with their descriptions', () => {
+    const layers = [{ top: 0, bottom: 28, description: 'brown, sandy silt', uscs: 'ML' }];
+    const thin = [['grey, silty sand with a trace of clay', null], ['grey, clayey silt with sand', 'ML'],
+        ['grey, poorly graded sand', 'SP'], ['grey, lean clay', 'CL']];
+    thin.forEach(([description, uscs], i) => layers.push({ top: 28 + i * 0.3, bottom: 28.3 + i * 0.3, description, ...(uscs ? { uscs } : {}) }));
+    layers.push({ top: 29.2, bottom: 36, description: 'grey, lean clay with sand', uscs: 'CL' });
+    const svg = renderBoringLog({ schema_version: '1.0', layers });
+    const texts = [...svg.matchAll(/<text x="([\d.]+)" y="([\d.]+)"[^>]*>([^<]*)<\/text>/g)].map(m => ({ y: Number(m[2]), t: m[3] }));
+    const yOf = t => texts.filter(e => e.t === t).map(e => e.y);
+    for (const [description, uscs] of thin) {
+        const label = uscs ?? '(SM)';
+        assert.ok(yOf(label).includes(yOf(description)[0]), `${label} level with "${description}"`);
+    }
+});
+
+test('a USCS column not beside the description keeps its symbols inside their layers', async () => {
+    const { uscsPlacement } = await import('../src/render.js');
+    // Room for both lines: at the top of the layer, as before.
+    assert.deepEqual(uscsPlacement(['SP', '(ML)'], 0, 100, 10).map(p => p.size), [10, 10]);
+    assert.ok(uscsPlacement(['SP'], 0, 100, 10)[0].y < 20);
+    // Too thin: one line, smaller, centred within the layer.
+    const [p, ...rest] = uscsPlacement(['SP', '(ML)'], 50, 60, 10);
+    assert.equal(rest.length, 0);
+    assert.ok(p.size < 10 && p.size >= 6);
+    assert.ok(p.y > 50 && p.y < 62);
+});
